@@ -3,7 +3,7 @@
 自动参加概念版官方活动「组队瓜分酷狗概念版畅听VIP」并组队，插件入口在软件顶部⭐️。
 
 - 插件名：自动组队领VIP
-- 版本：1.2.5（v2 快照/租约协议）
+- 版本：1.3.0（v2 快照/租约协议）
 - 作者：Oneday5799
 - 依赖：EchoMusic `>=2.3.2-beta.2`（需已内置组队接口）
 - 架构设计文档：[`docs/auto-team-vip-redesign.md`](../docs/auto-team-vip-redesign.md)
@@ -23,7 +23,7 @@
 
 - **酷狗服务器**：队伍真实构成的唯一权威。码池对"队伍里有几个人"的判断全部来自插件上报的观测值。
 - **插件端**：酷狗状态的观察者 + 组队操作执行器，把观测结果以**快照**上报码池。
-- **码池服务器**（Cloudflare Worker + Durable Object，[`team-pool-worker/`](../team-pool-worker/)）：存储快照、计算可用名额、以**租约**方式下发组队码并跟踪结果。
+- **码池服务器**（自托管服务，经 Cloudflare Tunnel 暴露；本仓库 [`team-pool-worker/`](../team-pool-worker/) 为旧版 Worker 实现，仍在服务未升级的旧客户端）：存储快照、计算可用名额、以**租约**方式下发组队码并跟踪结果。
 
 ### 自动组队流程
 
@@ -149,6 +149,8 @@ Worker 在调用 `getByName()` **之前**就校验 `period_id`，所以**不带 
 ```bash
 # 并发打 100 次，统计各状态码数量
 # 注：Windows 自带 curl 用 -o NUL；Linux/macOS 请换成 -o /dev/null
+# 注：本节是 Worker 部署期的限流验证（阈值 20）；自托管版为每 IP 60/min + 每 uid 突发 5/秒，
+#     期望数字不同，仅作验证方法参考。
 seq 1 100 | xargs -P 20 -I{} curl -s -o NUL -w "%{http_code}\n" -X POST \
   https://echo-team-pool.oneday.vip/v2/status \
   -H "Content-Type: application/json" \
@@ -209,7 +211,7 @@ Cloudflare **Workers Free** 的 Durable Objects（SQLite 后端）每日硬上�
 ### WAF 质询（务必配置，否则插件无法组队）
 
 插件通过 Electron 主进程发请求，**没有可执行 JS 的浏览器环境**，无法通过 Cloudflare 的
-Managed Challenge / Bot Fight Mode。自定义域 `echo-team-pool.oneday.vip` 若被质询拦截，
+Managed Challenge / Bot Fight Mode。两个入口主机名（`echo-team-pool.oneday.vip` 的 Worker、`echoteam.oneday.vip` 的自托管服务，同属 zone `oneday.vip`）若被质询拦截，
 所有 `/v2/*` 请求会收到 **HTTP 403 + "Attention Required! | Cloudflare" HTML**（而非 Worker 的 JSON），
 表现为「码池暂时不可用」且永远无法组队。
 
@@ -245,7 +247,7 @@ Managed Challenge / Bot Fight Mode。自定义域 `echo-team-pool.oneday.vip` �
 
 > ```
 > (ip.geoip.country ne "CN")
-> and (http.host eq "echo-team-pool.oneday.vip")
+> and (http.host in {"echo-team-pool.oneday.vip" "echoteam.oneday.vip"})
 > and not (
 >   http.request.method eq "POST"
 >   and http.request.uri.path in {"/v2/snapshot" "/v2/join" "/v2/join/result"}
@@ -273,8 +275,12 @@ Managed Challenge / Bot Fight Mode。自定义域 `echo-team-pool.oneday.vip` �
 
 ### 码池地址
 
-插件**只使用一个码池地址**：`https://echo-team-pool.oneday.vip`（`index.js` 的 `POOL_URL` 常量）。
+插件**只使用一个码池地址**：`https://echoteam.oneday.vip`（`index.js` 的 `POOL_URL` 常量）。
 没有备选、没有自动降级——单地址下候选列表机制只是空转，已移除。
+
+> 2026-12-03 起计算迁到自托管服务（1Panel/Armbian + Cloudflare Tunnel）。旧地址
+> `echo-team-pool.oneday.vip` 仍指向 Worker，供未升级的旧版本继续使用；同一 zone 下的
+> WAF / 质询规则对新地址同样适用。
 
 `*.workers.dev` **不能**用作兜底。2026-09-30 实测：`echo-team-pool.<sub>.workers.dev`
 在 8.8.8.8 / 9.9.9.9 / 223.5.5.5 上返回**完全相同**的伪造地址
@@ -294,7 +300,7 @@ workers.dev 占位地址，返回 `1042 workers_dev_script_not_found`，
 
 ### 其他说明
 
-- 部署后得到 Worker 地址（自定义域 `echo-team-pool.oneday.vip`）。
+- 部署后得到 Worker 地址（自定义域 `echo-team-pool.oneday.vip`）；插件端已改用自托管地址 `echoteam.oneday.vip`（见上节「码池地址」）。
 - 插件端码池地址见上节「码池地址」。
 - 查看码池数据：`wrangler secret put ADMIN_TOKEN` 配置密钥后，浏览器打开 [`team-pool-worker/admin.html`](../team-pool-worker/admin.html)（填 API 地址 / 期次 ID / 密钥），或命令行调用 `/v2/admin/data`（详见设计文档 §6.8）。
 

@@ -1,4 +1,4 @@
-// auto-team-vip v1.2.5 —— v2 快照/租约协议
+// auto-team-vip v1.3.0 —— v2 快照/租约协议
 // 架构设计：docs/auto-team-vip-redesign.md（§4 §7）
 //
 // 职责边界：
@@ -613,7 +613,7 @@ function isCfEdgeError(res) {
   } catch {
     text = String(d ?? "");
   }
-  return /cloudflare-1xxx-errors|workers_dev_script_not_found|No Workers script was found/i.test(text);
+  return /cloudflare-1xxx-errors|workers_dev_script_not_found|No Workers script was found|Cloudflare Tunnel error|Origin DNS error|error code:?\s*10\d\d/i.test(text);
 }
 
 // Cloudflare 质询诊断：优先取响应头 cf-ray / cf-mitigated；头缺失时回退解析 HTML 页脚。
@@ -702,7 +702,7 @@ async function poolRequestOnce(c, path, payload) {
         ok: false,
         status: res.status,
         data: res.data,
-        error: "Cloudflare 边缘错误（该主机无 Worker 脚本）",
+        error: "Cloudflare 边缘/隧道回源错误（该主机没有可用回源）",
         cfEdgeError: true,
         ...cfChallengeTrace(res),
       };
@@ -722,7 +722,9 @@ async function poolRequestOnce(c, path, payload) {
 // 在中国大陆被 DNS 污染（8.8.8.8/9.9.9.9/223.5.5.5 返回完全相同的伪造地址），
 // 绕开 zone 级 WAF 的同时换来了更硬的网络层阻断，对国内用户毫无意义。
 // 单地址下候选列表只是空转，故简化为常量，相关降级/屏蔽机制一并移除。
-const POOL_URL = "https://echo-team-pool.oneday.vip";
+// 2026-12-03 起计算迁到自托管服务（Cloudflare Tunnel 暴露），域名换为 echoteam.oneday.vip；
+// 协议不变，Cloudflare 仍在链路上，边缘错误/质询识别保留。
+const POOL_URL = "https://echoteam.oneday.vip";
 
 async function poolRequest(c, path, payload) {
   let r = await poolRequestOnce(c, path, payload);
