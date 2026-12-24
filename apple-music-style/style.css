@@ -819,3 +819,29 @@
   background: transparent;
   color: rgba(0, 0, 0, 0.55);
 }
+
+/* ===== 桌面壁纸适配 ===== */
+/* 壁纸仅歌词模式：摘掉模糊封面背景与左侧面板，只保留居中的歌词栏，透出桌面壁纸 */
+.amms-root.is-clear-wallpaper {
+  background: transparent;
+}
+.amms-root.is-clear-wallpaper .amms-blur-bg,
+.amms-root.is-clear-wallpaper .amms-left-panel {
+  display: none;
+}
+.amms-root.is-clear-wallpaper .amms-right-panel {
+  justify-content: center;
+  padding: 0 clamp(16px, 2.5vw, 48px);
+}
+.amms-root.is-clear-wallpaper .amms-lyrics-container {
+  max-width: clamp(360px, 62vw, 1080px);
+  margin: 0 auto;
+}
+
+/* 壁纸是只读镜像：不显示播放控制栏与悬浮评论/分享按钮，进度条仅作展示不可拖动 */
+.amms-root.is-wallpaper .amms-playback-controls {
+  display: none;
+}
+.amms-root.is-wallpaper .amms-progress-track {
+  pointer-events: none;
+}
