@@ -21902,6 +21902,8 @@ var SET_TIME_INTERVAL = 1e3 / 30;
 var OVERSCAN_PX = 200;
 var SEEK_JUMP_MS = 250;
 var SEEK_SETTLE_MS = 1200;
+var WALLPAPER_MODE_EVENT = "echomusic:wallpaper-mode";
+var WALLPAPER_LYRICS_EVENT = "echomusic:wallpaper-lyrics";
 function createSkinComponent(ctx) {
   const { defineComponent, h: h2, ref, shallowRef, computed, watch, onMounted, onUnmounted, Teleport } = ctx.vue;
   return defineComponent({
@@ -21944,6 +21946,15 @@ function createSkinComponent(ctx) {
       const canShare = computed(() => Boolean(state.value.canShare));
       const lyrics = computed(() => state.value.lyrics);
       const lyricLines = computed(() => lyrics.value.lines || []);
+      const pageView = computed(() => {
+        const view = state.value.view;
+        return view && typeof view === "object" ? view : null;
+      });
+      const isWallpaper = computed(() => Boolean(pageView.value?.wallpaper));
+      const clearWallpaper = computed(
+        () => Boolean(isWallpaper.value && pageView.value?.clearBackground)
+      );
+      const isFrameFrozen = computed(() => Boolean(pageView.value?.frame?.frozen));
       const readTimelineMs = () => {
         if (disposed) return null;
         try {
@@ -22005,7 +22016,7 @@ function createSkinComponent(ctx) {
       );
       const rafLoop = (timestamp) => {
         rafId = null;
-        if (disposed || document.hidden) {
+        if (disposed || document.hidden || isFrameFrozen.value) {
           lastFrameTime = 0;
           return;
         }
@@ -22040,7 +22051,7 @@ function createSkinComponent(ctx) {
         }
       };
       const requestFrame = () => {
-        if (disposed || !amllPlayer.value || document.hidden) return;
+        if (disposed || !amllPlayer.value || document.hidden || isFrameFrozen.value) return;
         settleUntil = performance.now() + 1e3;
         if (rafId !== null) return;
         lastFrameTime = 0;
@@ -22140,6 +22151,12 @@ function createSkinComponent(ctx) {
         [() => currentTime.value, () => lyrics.value.timeOffset],
         () => requestFrame()
       );
+      watch(isFrameFrozen, (frozen) => {
+        if (!frozen) {
+          lastAppliedTimeMs = Number.NaN;
+          requestFrame();
+        }
+      });
       watch(
         [
           amllPlayer,
@@ -22171,13 +22188,19 @@ function createSkinComponent(ctx) {
           console.warn(label, error);
         }
       };
-      const togglePlay = () => props.page.playback.toggle();
-      const playPrev = () => props.page.playback.prev();
-      const playNext = () => props.page.playback.next();
+      const togglePlay = () => {
+        if (!isWallpaper.value) props.page.playback.toggle();
+      };
+      const playPrev = () => {
+        if (!isWallpaper.value) props.page.playback.prev();
+      };
+      const playNext = () => {
+        if (!isWallpaper.value) props.page.playback.next();
+      };
       const openComments = () => runGuarded("[AppleMusicStyle] \u6253\u5F00\u8BC4\u8BBA\u9762\u677F\u5931\u8D25", () => props.page.panels.open("comments"));
       const shareTrack = () => runGuarded("[AppleMusicStyle] \u5206\u4EAB\u6B4C\u66F2\u5931\u8D25", () => props.page.share());
       const navigateTo = (route) => {
-        if (disposed) return;
+        if (disposed || isWallpaper.value) return;
         const router = ctx.router;
         if (!router || typeof router.push !== "function") {
           console.warn("[AppleMusicStyle] \u5BBF\u4E3B\u672A\u63D0\u4F9B router\uFF0C\u65E0\u6CD5\u8DF3\u8F6C\u5230\u8BE6\u60C5\u9875");
@@ -22203,9 +22226,14 @@ function createSkinComponent(ctx) {
         navigateTo({ name: "artist-detail", params: { id: String(id) } });
       };
       const toggleFavorite = () => runGuarded("[AppleMusicStyle] \u6536\u85CF\u5207\u6362\u5931\u8D25", () => props.page.favorite.toggle());
-      const setRandomMode = () => props.page.playback.setMode("random");
-      const setListMode = () => props.page.playback.setMode("list");
+      const setRandomMode = () => {
+        if (!isWallpaper.value) props.page.playback.setMode("random");
+      };
+      const setListMode = () => {
+        if (!isWallpaper.value) props.page.playback.setMode("list");
+      };
       const seekTo = (seconds) => {
+        if (isWallpaper.value) return;
         seekPending = true;
         props.page.playback.seek(Math.max(0, Math.min(seconds, duration.value || 0)));
       };
@@ -22314,8 +22342,32 @@ function createSkinComponent(ctx) {
         if (shareBtnEl.value && shareBtnEl.value.contains(e2.relatedTarget)) return;
         sideToolsHovered.value = false;
       };
+      let announcedWallpaperLyrics = false;
+      let wallpaperAckTimer = null;
+      const dispatchWallpaperLyrics = (available) => {
+        window.dispatchEvent(
+          new CustomEvent(WALLPAPER_LYRICS_EVENT, { detail: { available } })
+        );
+      };
+      const announceWallpaperLyrics = () => {
+        if (disposed || !isWallpaper.value) return;
+        announcedWallpaperLyrics = true;
+        if (wallpaperAckTimer !== null) return;
+        wallpaperAckTimer = window.setTimeout(() => {
+          wallpaperAckTimer = null;
+          if (disposed || !isWallpaper.value) return;
+          dispatchWallpaperLyrics(true);
+        }, 0);
+      };
+      const handleWallpaperMode = (event) => {
+        const mode = event?.detail?.mode;
+        if (mode !== "follow" && mode !== "lyric") return;
+        announceWallpaperLyrics();
+      };
       onMounted(() => {
         disposed = false;
+        window.addEventListener(WALLPAPER_MODE_EVENT, handleWallpaperMode);
+        announceWallpaperLyrics();
         initAmll();
         const img = coverImgRef.value;
         if (img) {
@@ -22332,6 +22384,15 @@ function createSkinComponent(ctx) {
       });
       onUnmounted(() => {
         disposed = true;
+        window.removeEventListener(WALLPAPER_MODE_EVENT, handleWallpaperMode);
+        if (wallpaperAckTimer !== null) {
+          window.clearTimeout(wallpaperAckTimer);
+          wallpaperAckTimer = null;
+        }
+        if (announcedWallpaperLyrics) {
+          announcedWallpaperLyrics = false;
+          dispatchWallpaperLyrics(false);
+        }
         if (coverAnim) {
           coverAnim.cancel();
           coverAnim = null;
@@ -22593,9 +22654,17 @@ function createSkinComponent(ctx) {
           )
         )
       ]);
-      return () => h2("div", { class: "amms-root" }, [
-        // Blur background
-        h2("div", {
+      return () => h2("div", {
+        class: [
+          "amms-root",
+          {
+            "is-wallpaper": isWallpaper.value,
+            "is-clear-wallpaper": clearWallpaper.value
+          }
+        ]
+      }, [
+        // Blur background（壁纸仅歌词模式下不渲染，让桌面壁纸透出来）
+        clearWallpaper.value ? null : h2("div", {
           class: "amms-blur-bg",
           style: coverUrl.value ? { backgroundImage: `url(${coverUrl.value})` } : void 0
         }),
@@ -22627,7 +22696,7 @@ function createSkinComponent(ctx) {
           ])
         ]),
         // 评论与分享按钮：传送到宿主工具区同级，脱离插件的 isolate 堆叠上下文
-        hostContentEl.value ? h2(Teleport, { to: hostContentEl.value.parentElement }, [
+        hostContentEl.value && !isWallpaper.value ? h2(Teleport, { to: hostContentEl.value.parentElement }, [
           h2(
             "div",
             {

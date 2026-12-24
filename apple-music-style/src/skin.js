@@ -43,6 +43,10 @@ const SEEK_JUMP_MS = 250
 // 跳转后继续驱动弹簧动画收敛的时长，需覆盖大跨度位移的滑动时间
 const SEEK_SETTLE_MS = 1200
 
+// 壁纸窗口事件契约：宿主发问当前内容模式，插件回答是否能自己画歌词
+const WALLPAPER_MODE_EVENT = 'echomusic:wallpaper-mode'
+const WALLPAPER_LYRICS_EVENT = 'echomusic:wallpaper-lyrics'
+
 export function createSkinComponent(ctx) {
   const { defineComponent, h, ref, shallowRef, computed, watch, onMounted, onUnmounted, Teleport } = ctx.vue
 
@@ -98,6 +102,17 @@ export function createSkinComponent(ctx) {
       const canShare = computed(() => Boolean(state.value.canShare))
       const lyrics = computed(() => state.value.lyrics)
       const lyricLines = computed(() => lyrics.value.lines || [])
+
+      // 壁纸窗口上下文：仅歌词（clearBackground）模式下摘掉背景与左栏，避免盖住桌面壁纸
+      const pageView = computed(() => {
+        const view = state.value.view
+        return view && typeof view === 'object' ? view : null
+      })
+      const isWallpaper = computed(() => Boolean(pageView.value?.wallpaper))
+      const clearWallpaper = computed(() =>
+        Boolean(isWallpaper.value && pageView.value?.clearBackground),
+      )
+      const isFrameFrozen = computed(() => Boolean(pageView.value?.frame?.frozen))
 
       const readTimelineMs = () => {
         if (disposed) return null
@@ -187,7 +202,7 @@ export function createSkinComponent(ctx) {
       // --- AMLL lifecycle ---
       const rafLoop = (timestamp) => {
         rafId = null
-        if (disposed || document.hidden) {
+        if (disposed || document.hidden || isFrameFrozen.value) {
           lastFrameTime = 0
           return
         }
@@ -236,7 +251,7 @@ export function createSkinComponent(ctx) {
       }
 
       const requestFrame = () => {
-        if (disposed || !amllPlayer.value || document.hidden) return
+        if (disposed || !amllPlayer.value || document.hidden || isFrameFrozen.value) return
         settleUntil = performance.now() + 1000
         if (rafId !== null) return
         lastFrameTime = 0
@@ -344,6 +359,14 @@ export function createSkinComponent(ctx) {
         () => requestFrame(),
       )
 
+      // 壁纸解除冻结时恢复 AMLL 绘制循环
+      watch(isFrameFrozen, (frozen) => {
+        if (!frozen) {
+          lastAppliedTimeMs = Number.NaN
+          requestFrame()
+        }
+      })
+
       // AMLL settings
       watch(
         [
@@ -379,9 +402,10 @@ export function createSkinComponent(ctx) {
         }
       }
 
-      const togglePlay = () => props.page.playback.toggle()
-      const playPrev = () => props.page.playback.prev()
-      const playNext = () => props.page.playback.next()
+      // 壁纸窗口是只读镜像，播放与进度写操作一律忽略，避免抛错
+      const togglePlay = () => { if (!isWallpaper.value) props.page.playback.toggle() }
+      const playPrev = () => { if (!isWallpaper.value) props.page.playback.prev() }
+      const playNext = () => { if (!isWallpaper.value) props.page.playback.next() }
       const openComments = () =>
         runGuarded('[AppleMusicStyle] 打开评论面板失败', () => props.page.panels.open('comments'))
       // 复用宿主分享逻辑（复制分享链接并由宿主弹出结果提示）。
@@ -394,7 +418,7 @@ export function createSkinComponent(ctx) {
       // 歌词页再跳转。push 先发起（详情组件异步加载），随后同步关闭遮罩，
       // 这样遮罩淡出时新页面通常已就绪，不会闪一下旧页面。
       const navigateTo = (route) => {
-        if (disposed) return
+        if (disposed || isWallpaper.value) return
         const router = ctx.router
         if (!router || typeof router.push !== 'function') {
           console.warn('[AppleMusicStyle] 宿主未提供 router，无法跳转到详情页')
@@ -423,10 +447,11 @@ export function createSkinComponent(ctx) {
       }
       const toggleFavorite = () =>
         runGuarded('[AppleMusicStyle] 收藏切换失败', () => props.page.favorite.toggle())
-      const setRandomMode = () => props.page.playback.setMode('random')
-      const setListMode = () => props.page.playback.setMode('list')
+      const setRandomMode = () => { if (!isWallpaper.value) props.page.playback.setMode('random') }
+      const setListMode = () => { if (!isWallpaper.value) props.page.playback.setMode('list') }
 
       const seekTo = (seconds) => {
+        if (isWallpaper.value) return
         seekPending = true
         props.page.playback.seek(Math.max(0, Math.min(seconds, duration.value || 0)))
       }
@@ -567,8 +592,36 @@ export function createSkinComponent(ctx) {
         sideToolsHovered.value = false
       }
 
+      // 壁纸歌词接管契约：只有插件回 available: true，宿主才会卸载内置歌词版式。
+      // 回执延后一拍派发，兼容早期宿主在收到同步回执后又补建超时计时器的问题。
+      let announcedWallpaperLyrics = false
+      let wallpaperAckTimer = null
+      const dispatchWallpaperLyrics = (available) => {
+        window.dispatchEvent(
+          new CustomEvent(WALLPAPER_LYRICS_EVENT, { detail: { available } }),
+        )
+      }
+      const announceWallpaperLyrics = () => {
+        if (disposed || !isWallpaper.value) return
+        announcedWallpaperLyrics = true
+        if (wallpaperAckTimer !== null) return
+        wallpaperAckTimer = window.setTimeout(() => {
+          wallpaperAckTimer = null
+          if (disposed || !isWallpaper.value) return
+          dispatchWallpaperLyrics(true)
+        }, 0)
+      }
+      const handleWallpaperMode = (event) => {
+        const mode = event?.detail?.mode
+        if (mode !== 'follow' && mode !== 'lyric') return
+        announceWallpaperLyrics()
+      }
+
       onMounted(() => {
         disposed = false
+        window.addEventListener(WALLPAPER_MODE_EVENT, handleWallpaperMode)
+        // 壁纸已打开后才切到本皮肤时宿主未必立即重问，挂载时主动声明一次
+        announceWallpaperLyrics()
         initAmll()
         // Restore cover scale based on current play state
         const img = coverImgRef.value
@@ -587,6 +640,16 @@ export function createSkinComponent(ctx) {
 
       onUnmounted(() => {
         disposed = true
+        window.removeEventListener(WALLPAPER_MODE_EVENT, handleWallpaperMode)
+        if (wallpaperAckTimer !== null) {
+          window.clearTimeout(wallpaperAckTimer)
+          wallpaperAckTimer = null
+        }
+        // 切回内置皮肤或本皮肤卸载时归还歌词，避免宿主保留接管状态后不再显示内置歌词
+        if (announcedWallpaperLyrics) {
+          announcedWallpaperLyrics = false
+          dispatchWallpaperLyrics(false)
+        }
         if (coverAnim) { coverAnim.cancel(); coverAnim = null }
         disposeAmll()
         if (hostContentEl.value) {
@@ -873,14 +936,24 @@ export function createSkinComponent(ctx) {
         ])
 
       return () =>
-        h('div', { class: 'amms-root' }, [
-          // Blur background
-          h('div', {
-            class: 'amms-blur-bg',
-            style: coverUrl.value
-              ? { backgroundImage: `url(${coverUrl.value})` }
-              : undefined,
-          }),
+        h('div', {
+          class: [
+            'amms-root',
+            {
+              'is-wallpaper': isWallpaper.value,
+              'is-clear-wallpaper': clearWallpaper.value,
+            },
+          ],
+        }, [
+          // Blur background（壁纸仅歌词模式下不渲染，让桌面壁纸透出来）
+          clearWallpaper.value
+            ? null
+            : h('div', {
+                class: 'amms-blur-bg',
+                style: coverUrl.value
+                  ? { backgroundImage: `url(${coverUrl.value})` }
+                  : undefined,
+              }),
           // Left panel
           h('div', { class: 'amms-left-panel' }, [
             h('div', { class: 'amms-left-content' }, [
@@ -913,7 +986,7 @@ export function createSkinComponent(ctx) {
             ]),
           ]),
           // 评论与分享按钮：传送到宿主工具区同级，脱离插件的 isolate 堆叠上下文
-          hostContentEl.value
+          hostContentEl.value && !isWallpaper.value
             ? h(Teleport, { to: hostContentEl.value.parentElement }, [
                 h(
                   'div',
