@@ -21909,6 +21909,68 @@ var SEEK_JUMP_MS = 250;
 var SEEK_SETTLE_MS = 1200;
 var WALLPAPER_MODE_EVENT = "echomusic:wallpaper-mode";
 var WALLPAPER_LYRICS_EVENT = "echomusic:wallpaper-lyrics";
+var KUGOU_COVER_HOSTS = /* @__PURE__ */ new Set([
+  "imge.kugou.com",
+  "imgessl.kugou.com",
+  "c1.kgimg.com",
+  "imge.kgimg.com",
+  "singerimg.kugou.com"
+]);
+var KUGOU_SIZED_PATH_RE = /^(\/(?:stdmusic|custom|uploadpic\/softhead)\/)(\d+)(?=\/)/;
+var loadedHighResCoverCache = /* @__PURE__ */ new Map();
+var MAX_COVER_CACHE = 64;
+function rememberHighResCover(rawUrl, highResUrl) {
+  if (!rawUrl || !highResUrl || rawUrl === highResUrl) return;
+  if (loadedHighResCoverCache.has(rawUrl)) loadedHighResCoverCache.delete(rawUrl);
+  loadedHighResCoverCache.set(rawUrl, highResUrl);
+  if (loadedHighResCoverCache.size > MAX_COVER_CACHE) {
+    const oldest = loadedHighResCoverCache.keys().next().value;
+    loadedHighResCoverCache.delete(oldest);
+  }
+}
+function rewriteKugouCoverSize(rawUrl, targetSize) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return "";
+  let normalized = trimmed;
+  if (normalized.startsWith("//")) normalized = `https:${normalized}`;
+  else if (normalized.startsWith("http://")) normalized = `https://${normalized.slice(7)}`;
+  if (normalized.includes("{size}")) {
+    return normalized.replaceAll("{size}", String(targetSize)).replace("c1.kgimg.com", "imge.kugou.com");
+  }
+  try {
+    const parsed = new URL(normalized);
+    const host = parsed.hostname.toLowerCase();
+    if ((parsed.protocol === "https:" || parsed.protocol === "http:") && !parsed.search && KUGOU_COVER_HOSTS.has(host)) {
+      if (host === "c1.kgimg.com") parsed.hostname = "imge.kugou.com";
+      const match = parsed.pathname.match(KUGOU_SIZED_PATH_RE);
+      if (match) {
+        const currentSize = Number.parseInt(match[2], 10);
+        if (currentSize < targetSize) {
+          parsed.pathname = parsed.pathname.replace(KUGOU_SIZED_PATH_RE, `$1${targetSize}`);
+        }
+      }
+      return parsed.toString();
+    }
+  } catch {
+  }
+  return trimmed;
+}
+function buildHighResCoverCandidates(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return [];
+  const dpr = typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio) ? Math.max(1, window.devicePixelRatio) : 1;
+  const winWidth = typeof window !== "undefined" && Number.isFinite(window.innerWidth) ? window.innerWidth : 1920;
+  const estimatedCoverPx = Math.max(480, winWidth * 0.42 - 192) * dpr;
+  const need1600 = estimatedCoverPx > 800;
+  const candidates = [];
+  const pushUnique = (u3) => {
+    if (u3 && !candidates.includes(u3)) candidates.push(u3);
+  };
+  if (need1600) pushUnique(rewriteKugouCoverSize(trimmed, 1600));
+  pushUnique(rewriteKugouCoverSize(trimmed, 800));
+  pushUnique(trimmed);
+  return candidates;
+}
 function createSkinComponent(ctx, skinKey) {
   const { defineComponent, h: h2, ref, shallowRef, computed, watch, onMounted, onUnmounted, Teleport } = ctx.vue;
   return defineComponent({
@@ -21988,6 +22050,49 @@ function createSkinComponent(ctx, skinKey) {
       });
       const trackArtist = computed(() => track.value.artist || "\u672A\u77E5\u6B4C\u624B");
       const coverUrl = computed(() => track.value.coverUrl || track.value.cover || "");
+      const displayCoverUrl = ref("");
+      let coverUpgradeToken = 0;
+      const upgradeCoverInBackground = (rawUrl) => {
+        coverUpgradeToken += 1;
+        const token = coverUpgradeToken;
+        if (!rawUrl) {
+          displayCoverUrl.value = "";
+          return;
+        }
+        const cached = loadedHighResCoverCache.get(rawUrl);
+        if (cached) {
+          displayCoverUrl.value = cached;
+          return;
+        }
+        displayCoverUrl.value = rawUrl;
+        if (typeof Image !== "function") return;
+        const candidates = buildHighResCoverCandidates(rawUrl).filter((u3) => u3 !== rawUrl);
+        if (candidates.length === 0) return;
+        const tryLoad = (index) => {
+          if (disposed || token !== coverUpgradeToken || index >= candidates.length) return;
+          const targetUrl = candidates[index];
+          const loader = new Image();
+          loader.decoding = "async";
+          loader.onload = () => {
+            const commit = () => {
+              if (disposed || token !== coverUpgradeToken) return;
+              rememberHighResCover(rawUrl, targetUrl);
+              displayCoverUrl.value = targetUrl;
+            };
+            if (typeof loader.decode === "function") {
+              loader.decode().then(commit, commit);
+            } else {
+              commit();
+            }
+          };
+          loader.onerror = () => {
+            tryLoad(index + 1);
+          };
+          loader.src = targetUrl;
+        };
+        tryLoad(0);
+      };
+      watch(coverUrl, (nextUrl) => upgradeCoverInBackground(nextUrl), { immediate: true });
       const resolveNumericId = (value) => {
         if (value === void 0 || value === null) return null;
         const parsed = Number.parseInt(String(value), 10);
@@ -22454,15 +22559,18 @@ function createSkinComponent(ctx, skinKey) {
         btnReleaseTimers.clear();
         btnReleasing.clear();
       });
-      const renderCover = () => h2("div", { class: "amms-cover-wrap" }, [
-        coverUrl.value ? h2("img", {
-          ref: coverImgRef,
-          class: "amms-cover-img",
-          src: coverUrl.value,
-          draggable: "false",
-          alt: track.value.name || "\u4E13\u8F91\u5C01\u9762"
-        }) : h2("div", { class: "amms-cover-placeholder" }, "\u266B")
-      ]);
+      const renderCover = () => {
+        const coverSrc = displayCoverUrl.value || coverUrl.value;
+        return h2("div", { class: "amms-cover-wrap" }, [
+          coverSrc ? h2("img", {
+            ref: coverImgRef,
+            class: "amms-cover-img",
+            src: coverSrc,
+            draggable: "false",
+            alt: track.value.name || "\u4E13\u8F91\u5C01\u9762"
+          }) : h2("div", { class: "amms-cover-placeholder" }, "\u266B")
+        ]);
+      };
       const renderArtistLine = () => {
         const list = artistList.value;
         if (list.length === 0) return trackArtist.value;

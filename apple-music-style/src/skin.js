@@ -47,6 +47,88 @@ const SEEK_SETTLE_MS = 1200
 const WALLPAPER_MODE_EVENT = 'echomusic:wallpaper-mode'
 const WALLPAPER_LYRICS_EVENT = 'echomusic:wallpaper-lyrics'
 
+// 酷狗封面 CDN 支持的分档尺寸（对齐 EchoMusicNext EchoImageMetrics.cpp）：
+// 宿主列表/映射层通常把封面替换成 400（部分接口甚至是 150/240），在播放页大封面上会被拉糊。
+// 仅对已知无签名酷狗图床升级到 800/1600，加载失败时逐级回退回原始 URL，避免裂图。
+const KUGOU_COVER_HOSTS = new Set([
+  'imge.kugou.com',
+  'imgessl.kugou.com',
+  'c1.kgimg.com',
+  'imge.kgimg.com',
+  'singerimg.kugou.com',
+])
+const KUGOU_SIZED_PATH_RE = /^(\/(?:stdmusic|custom|uploadpic\/softhead)\/)(\d+)(?=\/)/
+// 已预加载完成的高清封面缓存（rawUrl -> highResUrl），切回已听歌曲时 0ms 直接显示高清图
+const loadedHighResCoverCache = new Map()
+const MAX_COVER_CACHE = 64
+
+function rememberHighResCover(rawUrl, highResUrl) {
+  if (!rawUrl || !highResUrl || rawUrl === highResUrl) return
+  if (loadedHighResCoverCache.has(rawUrl)) loadedHighResCoverCache.delete(rawUrl)
+  loadedHighResCoverCache.set(rawUrl, highResUrl)
+  if (loadedHighResCoverCache.size > MAX_COVER_CACHE) {
+    const oldest = loadedHighResCoverCache.keys().next().value
+    loadedHighResCoverCache.delete(oldest)
+  }
+}
+
+function rewriteKugouCoverSize(rawUrl, targetSize) {
+  const trimmed = String(rawUrl || '').trim()
+  if (!trimmed) return ''
+  let normalized = trimmed
+  if (normalized.startsWith('//')) normalized = `https:${normalized}`
+  else if (normalized.startsWith('http://')) normalized = `https://${normalized.slice(7)}`
+  if (normalized.includes('{size}')) {
+    return normalized
+      .replaceAll('{size}', String(targetSize))
+      .replace('c1.kgimg.com', 'imge.kugou.com')
+  }
+  try {
+    const parsed = new URL(normalized)
+    const host = parsed.hostname.toLowerCase()
+    if (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      !parsed.search &&
+      KUGOU_COVER_HOSTS.has(host)
+    ) {
+      if (host === 'c1.kgimg.com') parsed.hostname = 'imge.kugou.com'
+      const match = parsed.pathname.match(KUGOU_SIZED_PATH_RE)
+      if (match) {
+        const currentSize = Number.parseInt(match[2], 10)
+        if (currentSize < targetSize) {
+          parsed.pathname = parsed.pathname.replace(KUGOU_SIZED_PATH_RE, `$1${targetSize}`)
+        }
+      }
+      return parsed.toString()
+    }
+  } catch {
+    // 非标准 URL（如 data:/file:/blob:）保持原样
+  }
+  return trimmed
+}
+
+function buildHighResCoverCandidates(rawUrl) {
+  const trimmed = String(rawUrl || '').trim()
+  if (!trimmed) return []
+  const dpr =
+    typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
+      ? Math.max(1, window.devicePixelRatio)
+      : 1
+  const winWidth =
+    typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1920
+  const estimatedCoverPx = Math.max(480, winWidth * 0.42 - 192) * dpr
+  const need1600 = estimatedCoverPx > 800
+
+  const candidates = []
+  const pushUnique = (u) => {
+    if (u && !candidates.includes(u)) candidates.push(u)
+  }
+  if (need1600) pushUnique(rewriteKugouCoverSize(trimmed, 1600))
+  pushUnique(rewriteKugouCoverSize(trimmed, 800))
+  pushUnique(trimmed)
+  return candidates
+}
+
 export function createSkinComponent(ctx, skinKey) {
   const { defineComponent, h, ref, shallowRef, computed, watch, onMounted, onUnmounted, Teleport } = ctx.vue
 
@@ -146,6 +228,54 @@ export function createSkinComponent(ctx, skinKey) {
 
       const trackArtist = computed(() => track.value.artist || '未知歌手')
       const coverUrl = computed(() => track.value.coverUrl || track.value.cover || '')
+      const displayCoverUrl = ref('')
+      let coverUpgradeToken = 0
+
+      // 渐进式高清封面：切歌瞬间先用宿主已缓存的 coverUrl（0ms 秒出），
+      // 后台静默预加载并解码 800/1600 高清图，就绪后再无缝替换，避免切歌等待。
+      const upgradeCoverInBackground = (rawUrl) => {
+        coverUpgradeToken += 1
+        const token = coverUpgradeToken
+        if (!rawUrl) {
+          displayCoverUrl.value = ''
+          return
+        }
+        const cached = loadedHighResCoverCache.get(rawUrl)
+        if (cached) {
+          displayCoverUrl.value = cached
+          return
+        }
+        displayCoverUrl.value = rawUrl
+        if (typeof Image !== 'function') return
+        const candidates = buildHighResCoverCandidates(rawUrl).filter((u) => u !== rawUrl)
+        if (candidates.length === 0) return
+
+        const tryLoad = (index) => {
+          if (disposed || token !== coverUpgradeToken || index >= candidates.length) return
+          const targetUrl = candidates[index]
+          const loader = new Image()
+          loader.decoding = 'async'
+          loader.onload = () => {
+            const commit = () => {
+              if (disposed || token !== coverUpgradeToken) return
+              rememberHighResCover(rawUrl, targetUrl)
+              displayCoverUrl.value = targetUrl
+            }
+            if (typeof loader.decode === 'function') {
+              loader.decode().then(commit, commit)
+            } else {
+              commit()
+            }
+          }
+          loader.onerror = () => {
+            tryLoad(index + 1)
+          }
+          loader.src = targetUrl
+        }
+        tryLoad(0)
+      }
+
+      watch(coverUrl, (nextUrl) => upgradeCoverInBackground(nextUrl), { immediate: true })
 
       // --- 专辑 / 歌手跳转 ---
       // 与宿主 SongCard.vue 保持一致：详情页 id 必须是正整数，名称非空才可点击
@@ -713,18 +843,20 @@ export function createSkinComponent(ctx, skinKey) {
       })
 
       // --- Render ---
-      const renderCover = () =>
-        h('div', { class: 'amms-cover-wrap' }, [
-          coverUrl.value
+      const renderCover = () => {
+        const coverSrc = displayCoverUrl.value || coverUrl.value
+        return h('div', { class: 'amms-cover-wrap' }, [
+          coverSrc
             ? h('img', {
                 ref: coverImgRef,
                 class: 'amms-cover-img',
-                src: coverUrl.value,
+                src: coverSrc,
                 draggable: 'false',
                 alt: track.value.name || '专辑封面',
               })
             : h('div', { class: 'amms-cover-placeholder' }, '♫'),
         ])
+      }
 
       const renderArtistLine = () => {
         const list = artistList.value
