@@ -21860,9 +21860,14 @@ function validateSettings(values) {
 }
 function normalizeSettings(value) {
   const s2 = value && typeof value === "object" ? value : {};
+  const rawFontScale = Number(s2.fontScale ?? DEFAULT_SETTINGS.fontScale);
+  const fontScaleValue = Number.isFinite(rawFontScale) && rawFontScale > 0 && rawFontScale <= 5 ? Math.round(rawFontScale * 100) : rawFontScale;
   return {
     enhanceContrast: Boolean(s2.enhanceContrast ?? DEFAULT_SETTINGS.enhanceContrast),
-    fontScale: clamp2(Number(s2.fontScale ?? DEFAULT_SETTINGS.fontScale), ...NUMBER_SETTINGS.fontScale),
+    fontScale: clamp2(
+      Number.isFinite(fontScaleValue) ? fontScaleValue : DEFAULT_SETTINGS.fontScale,
+      ...NUMBER_SETTINGS.fontScale
+    ),
     fontWeight: clamp2(Number(s2.fontWeight ?? DEFAULT_SETTINGS.fontWeight), ...NUMBER_SETTINGS.fontWeight),
     enableBlur: Boolean(s2.enableBlur ?? DEFAULT_SETTINGS.enableBlur),
     enableScale: Boolean(s2.enableScale ?? DEFAULT_SETTINGS.enableScale),
@@ -21904,7 +21909,7 @@ var SEEK_JUMP_MS = 250;
 var SEEK_SETTLE_MS = 1200;
 var WALLPAPER_MODE_EVENT = "echomusic:wallpaper-mode";
 var WALLPAPER_LYRICS_EVENT = "echomusic:wallpaper-lyrics";
-function createSkinComponent(ctx) {
+function createSkinComponent(ctx, skinKey) {
   const { defineComponent, h: h2, ref, shallowRef, computed, watch, onMounted, onUnmounted, Teleport } = ctx.vue;
   return defineComponent({
     name: "AppleMusicSkin",
@@ -21912,8 +21917,15 @@ function createSkinComponent(ctx) {
       page: { type: Object, required: true }
     },
     setup(props) {
+      const store = ctx.stores?.settings;
       const skin = ctx.ui.lyricsPage.useSkin();
-      const settings2 = computed(() => normalizeSettings(skin.settings.value));
+      const settings2 = computed(() => {
+        const stored = skinKey ? store?.lyricsPageSkinConfigs?.[skinKey] : void 0;
+        if (stored && typeof stored === "object") {
+          return normalizeSettings({ ...DEFAULT_SETTINGS, ...stored });
+        }
+        return normalizeSettings(skin.settings.value);
+      });
       const playerAreaRef = ref(null);
       const coverImgRef = ref(null);
       const progressTrackRef = ref(null);
@@ -22164,9 +22176,11 @@ function createSkinComponent(ctx) {
           () => settings2.value.enableSpring,
           () => settings2.value.enableBlur,
           () => settings2.value.enableScale,
-          () => settings2.value.fadeWidth
+          () => settings2.value.fadeWidth,
+          () => settings2.value.fontScale,
+          () => settings2.value.fontWeight
         ],
-        ([player, position, spring, blur, scale, fade], prev) => {
+        ([player, position, spring, blur, scale, fade, fontScale, fontWeight], prev) => {
           if (!player) return;
           const initial = player !== prev?.[0];
           if (initial) player.setAlignAnchor("center");
@@ -22175,6 +22189,14 @@ function createSkinComponent(ctx) {
           if (initial || blur !== prev?.[3]) player.setEnableBlur(blur);
           if (initial || scale !== prev?.[4]) player.setEnableScale(scale);
           if (initial || fade !== prev?.[5]) player.setWordFadeWidth(fade / 100);
+          if (!initial && (fontScale !== prev?.[6] || fontWeight !== prev?.[7])) {
+            requestAnimationFrame(() => {
+              if (disposed || amllPlayer.value !== player) return;
+              if (typeof player.onResize === "function") player.onResize();
+              if (typeof player.calcLayout === "function") void player.calcLayout(false, true);
+              requestFrame();
+            });
+          }
           requestFrame();
         }
       );
@@ -22681,8 +22703,8 @@ function createSkinComponent(ctx) {
         h2("div", {
           class: "amms-right-panel",
           style: {
-            "--amll-font-scale": settings2.value.fontScale / 100,
-            "--amll-font-weight": settings2.value.fontWeight,
+            "--amll-font-scale": String(settings2.value.fontScale / 100),
+            "--amll-font-weight": String(settings2.value.fontWeight),
             "--amll-text-shadow": settings2.value.enhanceContrast ? "0 2px 10px rgba(0,0,0,0.62), 0 14px 36px rgba(0,0,0,0.45)" : void 0,
             "--amll-unplayed-color": settings2.value.enhanceContrast ? "rgba(255,255,255,1)" : void 0,
             "--amll-sub-opacity": settings2.value.enhanceContrast ? "0.72" : void 0,
@@ -22773,11 +22795,14 @@ var preview_default = "data:image/jpeg;base64,/9j/4QAYRXhpZgAASUkqAAgAAAAAAAAAAA
 // src/index.js
 var SKIN_ID = "apple-music";
 var AUTO_SELECT_KEY = "apple-music-style-auto-select";
-function patchStoredSkinConfig(store, skinKey, patchData) {
-  const current = {
+function readStoredSkinConfig(store, skinKey) {
+  return normalizeSettings({
     ...DEFAULT_SETTINGS,
-    ...store.lyricsPageSkinConfigs[skinKey] ?? {}
-  };
+    ...store?.lyricsPageSkinConfigs?.[skinKey] ?? {}
+  });
+}
+function patchStoredSkinConfig(store, skinKey, patchData) {
+  const current = readStoredSkinConfig(store, skinKey);
   const next = { ...current, ...patchData };
   if (!validateSettings(next)) return false;
   if (isAllDefaults(next)) {
@@ -22848,10 +22873,7 @@ function createGlobalSettingsComponent(ctx, skinKey) {
     name: "AppleMusicStyleGlobalSettings",
     setup() {
       const store = ctx.stores.settings;
-      const getCurrent = () => ({
-        ...DEFAULT_SETTINGS,
-        ...store.lyricsPageSkinConfigs[skinKey] ?? {}
-      });
+      const getCurrent = () => readStoredSkinConfig(store, skinKey);
       const onPatch = (data) => {
         patchStoredSkinConfig(store, skinKey, data);
       };
@@ -22859,7 +22881,7 @@ function createGlobalSettingsComponent(ctx, skinKey) {
     }
   });
 }
-function createSkinDrawerSettingsComponent(ctx) {
+function createSkinDrawerSettingsComponent(ctx, skinKey) {
   const { defineComponent, h: h2, defineAsyncComponent } = ctx.vue;
   const Button = defineAsyncComponent(ctx.ui.components.Button);
   const Slider = defineAsyncComponent(ctx.ui.components.Slider);
@@ -22867,9 +22889,17 @@ function createSkinDrawerSettingsComponent(ctx) {
   return defineComponent({
     name: "AppleMusicStyleSkinSettings",
     setup() {
+      const store = ctx.stores?.settings;
       const skin = ctx.ui.lyricsPage.useSkin();
-      const getCurrent = () => skin.settings.value || {};
+      const canUseStore = Boolean(
+        store && typeof store.patchLyricSkinConfig === "function" && typeof store.resetLyricSkinConfig === "function"
+      );
+      const getCurrent = () => canUseStore ? readStoredSkinConfig(store, skinKey) : normalizeSettings(skin.settings.value);
       const onPatch = (data) => {
+        if (canUseStore) {
+          patchStoredSkinConfig(store, skinKey, data);
+          return;
+        }
         const next = { ...getCurrent(), ...data };
         if (isAllDefaults(next)) skin.reset();
         else skin.patch(data);
@@ -22916,7 +22946,7 @@ function createAutoSelectSkinTask(ctx, skinKey) {
 }
 async function activate(ctx) {
   const skinKey = JSON.stringify([ctx.id, SKIN_ID]);
-  const skinComponent = createSkinComponent(ctx);
+  const skinComponent = createSkinComponent(ctx, skinKey);
   const settingsDispose = ctx.ui.settings.define({
     title: "Apple Music Style",
     description: "\u8C03\u6574\u6B4C\u8BCD\u5B57\u4F53\u3001\u52A8\u753B\u6548\u679C\u548C\u5E03\u5C40\u8BBE\u7F6E\u3002",
@@ -22931,7 +22961,7 @@ async function activate(ctx) {
     preview: preview_default,
     settings: {
       defaults: { ...DEFAULT_SETTINGS },
-      component: createSkinDrawerSettingsComponent(ctx),
+      component: createSkinDrawerSettingsComponent(ctx, skinKey),
       validate: validateSettings
     }
   });

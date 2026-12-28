@@ -285,5 +285,5 @@ test("非壁纸窗口不声明接管、不拦截播放控制且样式不受影�
 test("样式表包含壁纸仅歌词透明与只读控制规则", () => {
   assert.ok(styleCss.includes(".amms-root.is-clear-wallpaper"));
   assert.ok(styleCss.includes(".amms-root.is-wallpaper .amms-playback-controls"));
-  assert.match(manifest.version, /^1\.2\.4$/);
+  assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
 });

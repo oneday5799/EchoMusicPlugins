@@ -4,7 +4,7 @@
 import { LyricPlayer as CoreLyricPlayer } from '@applemusic-like-lyrics/core'
 import '@applemusic-like-lyrics/core/style.css'
 import { buildAmllLyricLines } from './convert-lyrics.js'
-import { normalizeSettings, clamp } from './settings.js'
+import { DEFAULT_SETTINGS, normalizeSettings, clamp } from './settings.js'
 
 const QUALITY_MAP = {
   '128': 'SD',
@@ -47,7 +47,7 @@ const SEEK_SETTLE_MS = 1200
 const WALLPAPER_MODE_EVENT = 'echomusic:wallpaper-mode'
 const WALLPAPER_LYRICS_EVENT = 'echomusic:wallpaper-lyrics'
 
-export function createSkinComponent(ctx) {
+export function createSkinComponent(ctx, skinKey) {
   const { defineComponent, h, ref, shallowRef, computed, watch, onMounted, onUnmounted, Teleport } = ctx.vue
 
   return defineComponent({
@@ -56,8 +56,17 @@ export function createSkinComponent(ctx) {
       page: { type: Object, required: true },
     },
     setup(props) {
+      const store = ctx.stores?.settings
       const skin = ctx.ui.lyricsPage.useSkin()
-      const settings = computed(() => normalizeSettings(skin.settings.value))
+      // 宿主 2.3.4+ 的 useLyricSkin() 会把同名键 fontScale/alignPosition 按内置皮肤范围 [0.7, 1.4]/[0, 1] 钳制，
+      // 优先直接读取 store.lyricsPageSkinConfigs[skinKey] 原始配置，再经本插件 normalizeSettings 规范化。
+      const settings = computed(() => {
+        const stored = skinKey ? store?.lyricsPageSkinConfigs?.[skinKey] : undefined
+        if (stored && typeof stored === 'object') {
+          return normalizeSettings({ ...DEFAULT_SETTINGS, ...stored })
+        }
+        return normalizeSettings(skin.settings.value)
+      })
 
       // DOM refs
       const playerAreaRef = ref(null)
@@ -376,8 +385,10 @@ export function createSkinComponent(ctx) {
           () => settings.value.enableBlur,
           () => settings.value.enableScale,
           () => settings.value.fadeWidth,
+          () => settings.value.fontScale,
+          () => settings.value.fontWeight,
         ],
-        ([player, position, spring, blur, scale, fade], prev) => {
+        ([player, position, spring, blur, scale, fade, fontScale, fontWeight], prev) => {
           if (!player) return
           const initial = player !== prev?.[0]
           if (initial) player.setAlignAnchor('center')
@@ -386,6 +397,15 @@ export function createSkinComponent(ctx) {
           if (initial || blur !== prev?.[3]) player.setEnableBlur(blur)
           if (initial || scale !== prev?.[4]) player.setEnableScale(scale)
           if (initial || fade !== prev?.[5]) player.setWordFadeWidth(fade / 100)
+          if (!initial && (fontScale !== prev?.[6] || fontWeight !== prev?.[7])) {
+            // 字号/字重通过 CSS 变量生效，延后一帧待 DOM 样式更新后同步 AMLL 基础字号并重排
+            requestAnimationFrame(() => {
+              if (disposed || amllPlayer.value !== player) return
+              if (typeof player.onResize === 'function') player.onResize()
+              if (typeof player.calcLayout === 'function') void player.calcLayout(false, true)
+              requestFrame()
+            })
+          }
           requestFrame()
         },
       )
@@ -967,8 +987,8 @@ export function createSkinComponent(ctx) {
           h('div', {
             class: 'amms-right-panel',
             style: {
-              '--amll-font-scale': settings.value.fontScale / 100,
-              '--amll-font-weight': settings.value.fontWeight,
+              '--amll-font-scale': String(settings.value.fontScale / 100),
+              '--amll-font-weight': String(settings.value.fontWeight),
               '--amll-text-shadow': settings.value.enhanceContrast
                 ? '0 2px 10px rgba(0,0,0,0.62), 0 14px 36px rgba(0,0,0,0.45)'
                 : undefined,

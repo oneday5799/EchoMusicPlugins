@@ -46,9 +46,19 @@ export function validateSettings(values) {
 
 export function normalizeSettings(value) {
   const s = value && typeof value === 'object' ? value : {}
+  const rawFontScale = Number(s.fontScale ?? DEFAULT_SETTINGS.fontScale)
+  // 兼容：EchoMusic 2.3.4-beta.5 的 useLyricSkin 曾将插件 fontScale 误按内置皮肤 [0.7, 1.4] 钳制，
+  // 若已持久化了小数倍率（0 < v <= 5），自动换算回百分比，避免被钳到 50%。
+  const fontScaleValue =
+    Number.isFinite(rawFontScale) && rawFontScale > 0 && rawFontScale <= 5
+      ? Math.round(rawFontScale * 100)
+      : rawFontScale
   return {
     enhanceContrast: Boolean(s.enhanceContrast ?? DEFAULT_SETTINGS.enhanceContrast),
-    fontScale: clamp(Number(s.fontScale ?? DEFAULT_SETTINGS.fontScale), ...NUMBER_SETTINGS.fontScale),
+    fontScale: clamp(
+      Number.isFinite(fontScaleValue) ? fontScaleValue : DEFAULT_SETTINGS.fontScale,
+      ...NUMBER_SETTINGS.fontScale,
+    ),
     fontWeight: clamp(Number(s.fontWeight ?? DEFAULT_SETTINGS.fontWeight), ...NUMBER_SETTINGS.fontWeight),
     enableBlur: Boolean(s.enableBlur ?? DEFAULT_SETTINGS.enableBlur),
     enableScale: Boolean(s.enableScale ?? DEFAULT_SETTINGS.enableScale),
