@@ -4,18 +4,22 @@
 
 import { createSkinComponent } from './skin.js'
 import preview from './preview.js'
-import { DEFAULT_SETTINGS, isAllDefaults, validateSettings } from './settings.js'
+import { DEFAULT_SETTINGS, isAllDefaults, normalizeSettings, validateSettings } from './settings.js'
 
 export { DEFAULT_SETTINGS }
 
 const SKIN_ID = 'apple-music'
 const AUTO_SELECT_KEY = 'apple-music-style-auto-select'
 
-function patchStoredSkinConfig(store, skinKey, patchData) {
-  const current = {
+function readStoredSkinConfig(store, skinKey) {
+  return normalizeSettings({
     ...DEFAULT_SETTINGS,
-    ...(store.lyricsPageSkinConfigs[skinKey] ?? {}),
-  }
+    ...(store?.lyricsPageSkinConfigs?.[skinKey] ?? {}),
+  })
+}
+
+function patchStoredSkinConfig(store, skinKey, patchData) {
+  const current = readStoredSkinConfig(store, skinKey)
   const next = { ...current, ...patchData }
   if (!validateSettings(next)) return false
   if (isAllDefaults(next)) {
@@ -90,10 +94,7 @@ function createGlobalSettingsComponent(ctx, skinKey) {
     name: 'AppleMusicStyleGlobalSettings',
     setup() {
       const store = ctx.stores.settings
-      const getCurrent = () => ({
-        ...DEFAULT_SETTINGS,
-        ...(store.lyricsPageSkinConfigs[skinKey] ?? {}),
-      })
+      const getCurrent = () => readStoredSkinConfig(store, skinKey)
       const onPatch = (data) => {
         patchStoredSkinConfig(store, skinKey, data)
       }
@@ -102,7 +103,7 @@ function createGlobalSettingsComponent(ctx, skinKey) {
   })
 }
 
-function createSkinDrawerSettingsComponent(ctx) {
+function createSkinDrawerSettingsComponent(ctx, skinKey) {
   const { defineComponent, h, defineAsyncComponent } = ctx.vue
   const Button = defineAsyncComponent(ctx.ui.components.Button)
   const Slider = defineAsyncComponent(ctx.ui.components.Slider)
@@ -111,9 +112,22 @@ function createSkinDrawerSettingsComponent(ctx) {
   return defineComponent({
     name: 'AppleMusicStyleSkinSettings',
     setup() {
+      const store = ctx.stores?.settings
       const skin = ctx.ui.lyricsPage.useSkin()
-      const getCurrent = () => skin.settings.value || {}
+      const canUseStore = Boolean(
+        store &&
+          typeof store.patchLyricSkinConfig === 'function' &&
+          typeof store.resetLyricSkinConfig === 'function',
+      )
+      // 宿主 useLyricSkin() 会把同名键 fontScale/alignPosition 按内置皮肤范围 [0.7, 1.4]/[0, 1] 钳制，
+      // 优先直接读写 store.lyricsPageSkinConfigs[skinKey]，保持与全局设置完全一致。
+      const getCurrent = () =>
+        canUseStore ? readStoredSkinConfig(store, skinKey) : normalizeSettings(skin.settings.value)
       const onPatch = (data) => {
+        if (canUseStore) {
+          patchStoredSkinConfig(store, skinKey, data)
+          return
+        }
         const next = { ...getCurrent(), ...data }
         if (isAllDefaults(next)) skin.reset()
         else skin.patch(data)
@@ -166,7 +180,7 @@ function createAutoSelectSkinTask(ctx, skinKey) {
 
 export async function activate(ctx) {
   const skinKey = JSON.stringify([ctx.id, SKIN_ID])
-  const skinComponent = createSkinComponent(ctx)
+  const skinComponent = createSkinComponent(ctx, skinKey)
 
   const settingsDispose = ctx.ui.settings.define({
     title: 'Apple Music Style',
@@ -183,7 +197,7 @@ export async function activate(ctx) {
     preview,
     settings: {
       defaults: { ...DEFAULT_SETTINGS },
-      component: createSkinDrawerSettingsComponent(ctx),
+      component: createSkinDrawerSettingsComponent(ctx, skinKey),
       validate: validateSettings,
     },
   })
