@@ -267,6 +267,27 @@ export function createSkinComponent(ctx, skinKey) {
         rafId = requestAnimationFrame(rafLoop)
       }
 
+      const snapAmllToCurrentTime = () => {
+        const player = amllPlayer.value
+        const timelineMs = readTimelineMs()
+        if (!player || timelineMs === null) {
+          lastAppliedTimeMs = Number.NaN
+          lastSetTimeAt = 0
+          return
+        }
+        if (typeof player.resetScroll === 'function') player.resetScroll()
+        // 解除冻结/切回可见时按 isSeek=true 同步时间：
+        // - isSeeking=true 会让所有行 delay=0 整体同步滑动，不会出现旧行与新行错开延迟交错重叠；
+        // - 同时保留 seek 专用平滑弹簧过渡，与未冻结副屏的滑动观感一致（不生硬闪现）。
+        player.setCurrentTime(timelineMs, true)
+        player.setIsSeeking(false)
+        const now = performance.now()
+        settleUntil = Math.max(settleUntil, now + SEEK_SETTLE_MS)
+        seekPending = false
+        lastAppliedTimeMs = timelineMs
+        lastSetTimeAt = now
+      }
+
       const handleVisibilityChange = () => {
         if (disposed) return
         if (document.hidden) {
@@ -276,8 +297,7 @@ export function createSkinComponent(ctx, skinKey) {
           amllPlayer.value?.pause()
         } else {
           if (isPlaying.value) amllPlayer.value?.resume()
-          lastAppliedTimeMs = Number.NaN
-          lastSetTimeAt = 0
+          snapAmllToCurrentTime()
           requestFrame()
         }
       }
@@ -368,12 +388,17 @@ export function createSkinComponent(ctx, skinKey) {
         () => requestFrame(),
       )
 
-      // 壁纸解除冻结时恢复 AMLL 绘制循环
+      // 壁纸冻结/解冻：冻结时停掉 rAF，解除冻结（如 Win+D 回桌面）时直接瞬时对齐到当前时间，
+      // 避免冻结期间拖动进度条后恢复时新旧两层歌词带着错开 delay 重叠下落。
       watch(isFrameFrozen, (frozen) => {
-        if (!frozen) {
-          lastAppliedTimeMs = Number.NaN
-          requestFrame()
+        if (frozen) {
+          if (rafId !== null) cancelAnimationFrame(rafId)
+          rafId = null
+          lastFrameTime = 0
+          return
         }
+        snapAmllToCurrentTime()
+        requestFrame()
       })
 
       // AMLL settings
