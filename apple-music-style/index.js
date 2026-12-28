@@ -22069,6 +22069,23 @@ function createSkinComponent(ctx, skinKey) {
         lastFrameTime = 0;
         rafId = requestAnimationFrame(rafLoop);
       };
+      const snapAmllToCurrentTime = () => {
+        const player = amllPlayer.value;
+        const timelineMs = readTimelineMs();
+        if (!player || timelineMs === null) {
+          lastAppliedTimeMs = Number.NaN;
+          lastSetTimeAt = 0;
+          return;
+        }
+        if (typeof player.resetScroll === "function") player.resetScroll();
+        player.setCurrentTime(timelineMs, true);
+        player.setIsSeeking(false);
+        const now = performance.now();
+        settleUntil = Math.max(settleUntil, now + SEEK_SETTLE_MS);
+        seekPending = false;
+        lastAppliedTimeMs = timelineMs;
+        lastSetTimeAt = now;
+      };
       const handleVisibilityChange = () => {
         if (disposed) return;
         if (document.hidden) {
@@ -22078,8 +22095,7 @@ function createSkinComponent(ctx, skinKey) {
           amllPlayer.value?.pause();
         } else {
           if (isPlaying.value) amllPlayer.value?.resume();
-          lastAppliedTimeMs = Number.NaN;
-          lastSetTimeAt = 0;
+          snapAmllToCurrentTime();
           requestFrame();
         }
       };
@@ -22164,10 +22180,14 @@ function createSkinComponent(ctx, skinKey) {
         () => requestFrame()
       );
       watch(isFrameFrozen, (frozen) => {
-        if (!frozen) {
-          lastAppliedTimeMs = Number.NaN;
-          requestFrame();
+        if (frozen) {
+          if (rafId !== null) cancelAnimationFrame(rafId);
+          rafId = null;
+          lastFrameTime = 0;
+          return;
         }
+        snapAmllToCurrentTime();
+        requestFrame();
       });
       watch(
         [
